@@ -1,0 +1,22 @@
+// stage.js: the sky, the sun, the camera, the clock and the capture hook.
+import * as T from './three.js';
+import { world, tell } from './vox.js';
+export const ease = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+export const ramp = (t, start, dur) => Math.min(1, Math.max(0, (t - start) / dur));
+/** 0 -> 1 with a small overshoot */
+export const pop = (t, start, dur = 0.45) => { const k = ramp(t, start, dur), u = k - 1; return k <= 0 ? 0 : 1 + 2.4 * u * u * u + 1.4 * u * u; };
+export const mix = (a, b, k) => Array.isArray(a) ? a.map((v, i) => v + (b[i] - v) * k) : a + (b - a) * k;
+/** 0, going up and down for ever. every: seconds of each swing */
+export const sway = (t, every = 2, late = 0) => Math.sin((t / every + late) * Math.PI * 2);
+
+/** act(t, studio) moves everything for one picture. studio.shot = {to: [x, y, z], turn, tilt, far}: what the camera looks at, its angle round it, its angle above, and how far it is. studio.night: 0 day, 1 night. skies: the colours of the day and of the night, [above, below] */
+export async function run({ act, dur = 8, poses = 24, sounds = [], skies = [['#6fb7f2', '#ffe9cf'], ['#1a1f52', '#c85f8e']] }) {
+  const Q = new URLSearchParams(location.search), [w, h] = (Q.get('size') || (Q.has('capture') ? '1080x1920' : '540x960')).split('x').map(Number), big = w > 700;
+  const r = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); r.setPixelRatio(1); r.setSize(w, h); r.shadowMap.enabled = true; r.shadowMap.type = T.PCFSoftShadowMap; r.toneMapping = T.ACESFilmicToneMapping; r.toneMappingExposure = 1.12; r.autoClear = false; document.body.appendChild(r.domElement);
+  const sun = new T.DirectionalLight('#fff0d2', 3.4), sky = new T.HemisphereLight('#cfe4ff', '#b98f78', 1.5); sun.castShadow = true; sun.shadow.mapSize.set(big ? 4096 : 2048, big ? 4096 : 2048); Object.assign(sun.shadow.camera, { left: -48, right: 48, top: 70, bottom: -48, near: 10, far: 260 }); sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.06; sun.shadow.radius = 3; sun.position.set(-50, 92, 62); world.add(sun, sun.target, sky);
+  const cam = new T.PerspectiveCamera(28, w / h, 5, 900), back = new T.Scene(), eye = new T.Camera(), V = (c) => new T.Color(c), B = { a: { value: V('#fff') }, b: { value: V('#fff') }, n: { value: 0 }, t: { value: 0 } }; back.add(new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: B, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}', fragmentShader: 'varying vec2 u;uniform vec3 a,b;uniform float n,t;float h(vec2 p){return fract(sin(dot(p,vec2(12.98,78.23)))*43758.5);}void main(){vec3 c=mix(b,a,smoothstep(0.,.95,u.y));vec2 q=vec2(u.x*54.,u.y*96.),i=floor(q),f=abs(fract(q)-.5);float s=step(.985,h(i))*step(max(f.x,f.y),.22+.12*sin(t*3.+h(i+3.)*9.));c+=s*n*smoothstep(.3,.7,u.y)*.8;gl_FragColor=vec4(pow(c,vec3(1./2.2)),1.);}' })));
+  const studio = { shot: { to: [0, 8, 0], turn: 0, tilt: 0.4, far: 190 }, night: 0, sun, sky }; let t = 0, pose = -1, drawn = -2; const step = () => { const n = Math.floor(t * poses + 1e-4); if (n === pose) return 0; pose = n; return 1; }, D = skies.map((s) => s.map(V)), warm = [V('#fff0d2'), V('#8fa2ff')], air = [V('#cfe4ff'), V('#6f74d8')], land = [V('#b98f78'), V('#5a3a68')];
+  const draw = () => { if (drawn === pose) return; drawn = pose; const n = pose / poses; act(n, studio); const k = studio.night; tell(n, k); B.a.value.lerpColors(D[0][0], D[1][0], k); B.b.value.lerpColors(D[0][1], D[1][1], k); B.n.value = k; B.t.value = n; sun.color.lerpColors(warm[0], warm[1], k); sun.intensity = mix(3.4, 0.95, k); sky.color.lerpColors(air[0], air[1], k); sky.groundColor.lerpColors(land[0], land[1], k); sky.intensity = mix(1.5, 1.05, k); const { to, turn, tilt, far } = studio.shot; cam.position.set(to[0] + far * Math.sin(turn) * Math.cos(tilt), to[1] + far * Math.sin(tilt), to[2] + far * Math.cos(turn) * Math.cos(tilt)); cam.lookAt(...to); r.clear(); r.render(back, eye); r.render(world, cam); };
+  const restart = () => { t = 0; pose = -1; drawn = -2; step(); }; restart(); draw(); window.__stage = { dur, poses, sounds, restart, advance: (x) => { t += x; return step(); }, paint: draw }; window.__ready = 1;
+  if (!Q.has('capture')) { let p = 0; const loop = (now) => { t += Math.min(0.1, (now - (p || now)) / 1000); p = now; if (t > dur) restart(); step(); draw(); requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
+}
